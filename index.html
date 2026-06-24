@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>我的專屬剪貼簿 📋</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .toast { transition: opacity 0.3s ease-in-out; }
+        .tag-item.active { background-color: #eef2ff; color: #4f46e5; font-weight: 600; }
+        .edit-mode-card { outline: 2px dashed #a5b4fc; }
+        .modal-backdrop { background: rgba(0,0,0,0.4); backdrop-filter: blur(2px); }
+        #sidebar { min-width: 200px; max-width: 200px; }
+        @media (max-width: 640px) {
+            #sidebar { min-width: 100%; max-width: 100%; }
+            #app-layout { flex-direction: column; }
+        }
+        /* Tag combobox */
+        .tag-combo-dropdown { z-index: 200; }
+        .tag-combo-option.highlighted { background-color: #eef2ff; }
+        .tag-combo-option:hover { background-color: #f1f5f9; }
+        .tag-combo-option.highlighted:hover { background-color: #eef2ff; }
+        /* Drag & Drop */
+        .dragging { opacity: 0.3; }
+        /* 卡片：左右獨立插入線（偽元素，延伸出卡片外） */
+        #cards-container { overflow: visible; }
+        .drag-insert-left { position: relative; }
+        .drag-insert-right { position: relative; }
+        .drag-insert-left::before {
+            content: '';
+            position: absolute;
+            left: -9px; top: 4px; bottom: 4px;
+            width: 3px;
+            background: #6366f1;
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .drag-insert-right::after {
+            content: '';
+            position: absolute;
+            right: -9px; top: 4px; bottom: 4px;
+            width: 3px;
+            background: #6366f1;
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        /* 標籤：上下獨立插入線 */
+        .drag-insert-top { position: relative; }
+        .drag-insert-bottom { position: relative; }
+        .drag-insert-top::before {
+            content: '';
+            position: absolute;
+            left: 8px; right: 8px;
+            top: -5px;
+            height: 2px;
+            background: #6366f1;
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .drag-insert-bottom::after {
+            content: '';
+            position: absolute;
+            left: 8px; right: 8px;
+            bottom: -5px;
+            height: 2px;
+            background: #6366f1;
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        [draggable="true"] { cursor: grab; }
+        [draggable="true"]:active { cursor: grabbing; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800 font-sans">
+
+    <header class="bg-white shadow-sm sticky top-0 z-20">
+        <div class="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
+            <h1 class="text-xl font-bold text-indigo-600 flex items-center gap-2">
+                <i class="fa-regular fa-clipboard"></i> 我的專屬剪貼簿
+            </h1>
+            <div class="flex items-center gap-3">
+                <button id="export-btn" title="匯出備份"
+                    class="flex items-center gap-1.5 text-xs text-slate-500 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition-colors font-medium">
+                    <i class="fa-solid fa-file-export"></i>
+                    <span class="hidden sm:inline">匯出 JSON</span>
+                </button>
+                <button id="import-btn" title="匯入備份"
+                    class="flex items-center gap-1.5 text-xs text-slate-500 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition-colors font-medium">
+                    <i class="fa-solid fa-file-import"></i>
+                    <span class="hidden sm:inline">匯入 JSON</span>
+                </button>
+                <input type="file" id="import-file-input" accept=".json" class="hidden">
+                <div class="w-px h-5 bg-slate-200 hidden sm:block"></div>
+                <label class="flex items-center gap-2 cursor-pointer select-none">
+                    <span class="text-sm text-slate-600 font-medium">編輯模式</span>
+                    <div class="relative">
+                        <input type="checkbox" id="edit-mode-toggle" class="sr-only">
+                        <div id="toggle-track" class="w-10 h-5 bg-slate-200 rounded-full transition-colors duration-200"></div>
+                        <div id="toggle-thumb" class="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform duration-200"></div>
+                    </div>
+                </label>
+            </div>
+        </div>
+    </header>
+
+    <div class="max-w-6xl mx-auto px-4 py-6">
+        <!-- 新增卡片表單 -->
+        <section class="bg-white p-5 rounded-xl shadow-sm border border-slate-100 mb-6">
+            <h2 class="text-base font-semibold mb-3 text-slate-700">新增常用詞彙 / 顏文字</h2>
+            <form id="clip-form" class="flex flex-col sm:flex-row gap-3">
+                <input type="text" id="clip-content" required
+                    placeholder="請輸入常用詞彙或顏文字，例如：(*/ω＼*)"
+                    class="flex-1 px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50">
+                <div class="relative w-full sm:w-48" id="add-tag-combo-wrap"></div>
+                <button type="submit"
+                    class="bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-6 py-2 rounded-lg transition-colors flex items-center justify-center gap-2 shrink-0">
+                    <i class="fa-solid fa-plus"></i> 新增
+                </button>
+            </form>
+        </section>
+
+        <!-- 主要兩欄佈局 -->
+        <div id="app-layout" class="flex gap-5 items-start">
+
+            <!-- 左側邊欄：標籤列表 -->
+            <aside id="sidebar" class="bg-white rounded-xl shadow-sm border border-slate-100 flex flex-col shrink-0">
+                <div class="px-4 pt-4 pb-2">
+                    <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider">分類標籤</h3>
+                </div>
+                <ul id="tag-list" class="flex-1 px-2 pb-2 space-y-0.5 overflow-y-auto"></ul>
+                <div class="px-3 pb-3 pt-2 border-t border-slate-100 mt-1">
+                    <button id="add-tag-btn"
+                        class="w-full flex items-center gap-2 px-3 py-2 text-sm text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors font-medium">
+                        <i class="fa-solid fa-plus text-xs"></i> 新增標籤
+                    </button>
+                </div>
+            </aside>
+
+            <!-- 右側主內容 -->
+            <main class="flex-1 min-w-0">
+                <div class="flex justify-between items-center mb-4">
+                    <div>
+                        <h2 class="text-lg font-semibold text-slate-700" id="current-tag-label">全部</h2>
+                        <p class="text-xs text-slate-400 mt-0.5"><span id="card-count">0</span> 張卡片</p>
+                    </div>
+                    <div id="edit-mode-banner" class="hidden text-xs text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                        <i class="fa-solid fa-pen-to-square"></i> 編輯模式已開啟
+                    </div>
+                </div>
+                <div id="cards-container" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4"></div>
+            </main>
+        </div>
+    </div>
+
+    <!-- Toast 提示 -->
+    <div id="toast" class="toast fixed bottom-5 right-5 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 opacity-0 pointer-events-none z-50">
+        <i class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span>已複製到剪貼簿！</span>
+    </div>
+
+    <!-- 匯入預覽 Modal -->
+    <div id="import-modal" class="hidden fixed inset-0 modal-backdrop flex items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 class="text-base font-bold text-slate-800 mb-1">匯入備份</h3>
+            <p class="text-sm text-slate-500 mb-4">偵測到以下備份內容：</p>
+            <div class="bg-slate-50 rounded-xl px-4 py-3 mb-4 space-y-1.5">
+                <div class="flex justify-between text-sm">
+                    <span class="text-slate-500">卡片數量</span>
+                    <span class="font-semibold text-slate-700" id="import-card-count">—</span>
+                </div>
+                <div class="flex justify-between text-sm">
+                    <span class="text-slate-500">分類標籤</span>
+                    <span class="font-semibold text-slate-700" id="import-tag-count">—</span>
+                </div>
+            </div>
+            <p class="text-sm text-slate-600 font-medium mb-2">目前資料的處理方式：</p>
+            <div class="space-y-2 mb-5">
+                <label class="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-lg border border-slate-200 hover:border-indigo-300 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50 transition-colors">
+                    <input type="radio" name="import-mode" value="merge" checked class="mt-0.5 accent-indigo-600">
+                    <div>
+                        <p class="text-sm font-medium text-slate-700">合併</p>
+                        <p class="text-xs text-slate-400">保留現有資料，加入備份中的新內容</p>
+                    </div>
+                </label>
+                <label class="flex items-start gap-2.5 cursor-pointer p-2.5 rounded-lg border border-slate-200 hover:border-rose-300 has-[:checked]:border-rose-400 has-[:checked]:bg-rose-50 transition-colors">
+                    <input type="radio" name="import-mode" value="overwrite" class="mt-0.5 accent-rose-500">
+                    <div>
+                        <p class="text-sm font-medium text-slate-700">覆蓋</p>
+                        <p class="text-xs text-slate-400">清除現有資料，完全以備份取代</p>
+                    </div>
+                </label>
+            </div>
+            <div class="flex gap-3 justify-end">
+                <button id="import-cancel" class="px-4 py-2 text-sm rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">取消</button>
+                <button id="import-confirm" class="px-4 py-2 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition-colors">確認匯入</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新增標籤 Modal -->
+    <div id="add-tag-modal" class="hidden fixed inset-0 modal-backdrop flex items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 class="text-base font-bold text-slate-800 mb-4">新增標籤</h3>
+            <input type="text" id="new-tag-input" placeholder="請輸入標籤名稱"
+                class="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50 mb-5">
+            <div class="flex gap-3 justify-end">
+                <button id="add-tag-modal-cancel" class="px-4 py-2 text-sm rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">取消</button>
+                <button id="add-tag-modal-confirm" class="px-4 py-2 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition-colors">新增</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 刪除標籤確認 Modal -->
+    <div id="delete-tag-modal" class="hidden fixed inset-0 modal-backdrop flex items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 class="text-base font-bold text-slate-800 mb-1">刪除標籤</h3>
+            <p class="text-sm text-slate-500 mb-4">確定要刪除標籤「<strong id="delete-tag-name" class="text-slate-700"></strong>」嗎？</p>
+            <label class="flex items-center gap-2.5 mb-5 cursor-pointer select-none">
+                <input type="checkbox" id="delete-cards-checkbox" class="w-4 h-4 accent-rose-500">
+                <span class="text-sm text-slate-600">同時刪除該分類的所有卡片</span>
+            </label>
+            <div class="flex gap-3 justify-end">
+                <button id="delete-tag-cancel" class="px-4 py-2 text-sm rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">取消</button>
+                <button id="delete-tag-confirm" class="px-4 py-2 text-sm rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-medium transition-colors">刪除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 刪除卡片確認 Modal -->
+    <div id="delete-card-modal" class="hidden fixed inset-0 modal-backdrop flex items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 class="text-base font-bold text-slate-800 mb-2">刪除卡片</h3>
+            <p class="text-sm text-slate-500 mb-1">確定要刪除這張卡片嗎？</p>
+            <p class="text-sm font-medium text-slate-700 bg-slate-50 rounded-lg px-3 py-2 mb-5 break-all" id="delete-card-preview"></p>
+            <div class="flex gap-3 justify-end">
+                <button id="delete-card-cancel" class="px-4 py-2 text-sm rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">取消</button>
+                <button id="delete-card-confirm" class="px-4 py-2 text-sm rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-medium transition-colors">刪除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 編輯卡片 Modal -->
+    <div id="edit-card-modal" class="hidden fixed inset-0 modal-backdrop flex items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 class="text-base font-bold text-slate-800 mb-4">編輯卡片</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="text-xs text-slate-500 font-medium mb-1 block">內容</label>
+                    <input type="text" id="edit-card-content"
+                        class="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50">
+                </div>
+                <div>
+                    <label class="text-xs text-slate-500 font-medium mb-1 block">標籤</label>
+                    <div id="edit-tag-combo-wrap" class="relative"></div>
+                </div>
+            </div>
+            <div class="flex gap-3 justify-end mt-5">
+                <button id="edit-card-cancel" class="px-4 py-2 text-sm rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">取消</button>
+                <button id="edit-card-save" class="px-4 py-2 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition-colors">儲存</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ── 資料初始化 ──────────────────────────────────────────
+        let clipboardData = JSON.parse(localStorage.getItem('my_clipboard_data')) || [
+            { id: 1, content: '(๑•̀ㅂ•́)و✧', tag: '加油' },
+            { id: 2, content: '辛苦啦！', tag: '問候' },
+            { id: 3, content: 'Σ( ° △ °|||)', tag: '驚嚇' }
+        ];
+        let tags = JSON.parse(localStorage.getItem('my_clipboard_tags')) || ['加油', '問候', '驚嚇'];
+        let activeTag = null;
+        let editMode = false;
+        let editingCardId = null;
+        let pendingDeleteTag = null;
+        let pendingDeleteCardId = null;
+        let dragSrcTag = null;
+        let dragSrcCardId = null;
+        let cardDragMoved = false; // 區分拖曳與點擊
+
+        // ── DOM 參考 ─────────────────────────────────────────────
+        const cardsContainer = document.getElementById('cards-container');
+        const cardCount = document.getElementById('card-count');
+        const toast = document.getElementById('toast');
+        const tagList = document.getElementById('tag-list');
+        const currentTagLabel = document.getElementById('current-tag-label');
+        const editModeBanner = document.getElementById('edit-mode-banner');
+        const editModeToggle = document.getElementById('edit-mode-toggle');
+        const toggleTrack = document.getElementById('toggle-track');
+        const toggleThumb = document.getElementById('toggle-thumb');
+
+        // ── 儲存 ─────────────────────────────────────────────────
+        function save() {
+            localStorage.setItem('my_clipboard_data', JSON.stringify(clipboardData));
+            localStorage.setItem('my_clipboard_tags', JSON.stringify(tags));
+        }
+
+        function getAllTags() {
+            const fromData = clipboardData.map(c => c.tag).filter(Boolean);
+            tags = [...new Set([...tags, ...fromData])];
+            return tags;
+        }
+
+        // ── Tag Combobox 元件 ────────────────────────────────────
+        // 回傳 { getValue, setValue, mount } 的 combobox 物件
+        function createTagCombobox(placeholder = '選擇或新增標籤') {
+            let highlightedIndex = -1;
+            let currentOptions = [];
+            let value = '';
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'relative';
+
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.autocomplete = 'off';
+            input.placeholder = placeholder;
+            input.className = 'w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50 pr-8 text-sm';
+
+            const chevron = document.createElement('span');
+            chevron.innerHTML = '<i class="fa-solid fa-chevron-down text-xs text-slate-400"></i>';
+            chevron.className = 'absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none';
+
+            const dropdown = document.createElement('ul');
+            dropdown.className = 'tag-combo-dropdown absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg hidden max-h-44 overflow-y-auto';
+
+            wrapper.append(input, chevron, dropdown);
+
+            function buildOptions(q) {
+                const lq = q.toLowerCase();
+                const all = getAllTags();
+                const matched = all.filter(t => t.toLowerCase().includes(lq));
+                const exactMatch = all.some(t => t === q);
+                currentOptions = [...matched];
+                if (q && !exactMatch) currentOptions.push({ create: true, label: q });
+                return currentOptions;
+            }
+
+            function renderDropdown(q) {
+                highlightedIndex = -1;
+                const opts = buildOptions(q);
+                if (opts.length === 0) { dropdown.classList.add('hidden'); return; }
+
+                dropdown.innerHTML = '';
+                opts.forEach((opt, i) => {
+                    const li = document.createElement('li');
+                    li.className = 'tag-combo-option px-4 py-2 text-sm cursor-pointer text-slate-700';
+                    if (opt.create) {
+                        li.innerHTML = `<span class="text-indigo-600 font-medium">建立「${opt.label}」</span>`;
+                    } else {
+                        li.textContent = opt;
+                    }
+                    li.addEventListener('mousedown', (e) => {
+                        e.preventDefault();
+                        selectOption(i);
+                    });
+                    dropdown.appendChild(li);
+                });
+                dropdown.classList.remove('hidden');
+            }
+
+            function selectOption(idx) {
+                const opt = currentOptions[idx];
+                if (!opt) return;
+                const val = opt.create ? opt.label : opt;
+                input.value = val;
+                value = val;
+                dropdown.classList.add('hidden');
+                highlightedIndex = -1;
+            }
+
+            function updateHighlight() {
+                dropdown.querySelectorAll('.tag-combo-option').forEach((el, i) => {
+                    el.classList.toggle('highlighted', i === highlightedIndex);
+                    if (i === highlightedIndex) el.scrollIntoView({ block: 'nearest' });
+                });
+            }
+
+            input.addEventListener('focus', () => renderDropdown(input.value));
+            input.addEventListener('input', () => {
+                value = input.value;
+                renderDropdown(input.value);
+            });
+            input.addEventListener('blur', () => {
+                setTimeout(() => dropdown.classList.add('hidden'), 150);
+            });
+            input.addEventListener('keydown', (e) => {
+                if (dropdown.classList.contains('hidden')) {
+                    if (e.key === 'ArrowDown') { renderDropdown(input.value); return; }
+                    return;
+                }
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    highlightedIndex = Math.min(highlightedIndex + 1, currentOptions.length - 1);
+                    updateHighlight();
+                } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    highlightedIndex = Math.max(highlightedIndex - 1, -1);
+                    updateHighlight();
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (highlightedIndex >= 0) {
+                        selectOption(highlightedIndex);
+                    } else if (currentOptions.length > 0) {
+                        selectOption(0);
+                    }
+                } else if (e.key === 'Escape') {
+                    dropdown.classList.add('hidden');
+                }
+            });
+
+            return {
+                el: wrapper,
+                getValue: () => input.value.trim(),
+                setValue: (v) => { input.value = v || ''; value = v || ''; },
+                focus: () => input.focus(),
+            };
+        }
+
+        // 建立兩個 combobox 實例
+        const addTagCombo = createTagCombobox('分類標籤 (選填)');
+        document.getElementById('add-tag-combo-wrap').appendChild(addTagCombo.el);
+
+        const editTagCombo = createTagCombobox('輸入或選擇標籤');
+        document.getElementById('edit-tag-combo-wrap').appendChild(editTagCombo.el);
+
+        // ── 渲染側邊欄標籤 ───────────────────────────────────────
+        function clearTagDragStyles() {
+            tagList.querySelectorAll('li').forEach(el => {
+                el.classList.remove('drag-insert-top', 'drag-insert-bottom');
+            });
+        }
+
+        function renderSidebar() {
+            tagList.innerHTML = '';
+
+            // 「全部」固定項，不可拖曳
+            const allLi = document.createElement('li');
+            allLi.innerHTML = `
+                <button class="tag-item w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors hover:bg-slate-50 ${activeTag === null ? 'active' : 'text-slate-600'}">
+                    <span class="shrink-0 w-4 flex items-center justify-center">
+                        <span class="w-2 h-2 rounded-full ${activeTag === null ? 'bg-indigo-600' : 'bg-slate-300'}"></span>
+                    </span>
+                    <span class="flex-1 text-left truncate">全部</span>
+                    <span class="text-xs text-slate-400">${clipboardData.length}</span>
+                </button>`;
+            allLi.querySelector('button').onclick = () => { activeTag = null; renderSidebar(); renderCards(); };
+            tagList.appendChild(allLi);
+
+            getAllTags().forEach(tag => {
+                const count = clipboardData.filter(c => c.tag === tag).length;
+                const li = document.createElement('li');
+                li.draggable = true;
+                li.dataset.tag = tag;
+                li.className = 'relative';
+                li.innerHTML = `
+                    <div class="tag-item group flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors hover:bg-slate-50 cursor-pointer select-none ${activeTag === tag ? 'active' : 'text-slate-600'}">
+                        <span class="tag-dot shrink-0 w-4 flex items-center justify-center">
+                            <i class="fa-solid fa-grip-vertical text-xs text-slate-400 transition-colors hidden group-hover:block"></i>
+                            <span class="w-2 h-2 rounded-full ${activeTag === tag ? 'bg-indigo-600' : 'bg-slate-300'} group-hover:hidden block"></span>
+                        </span>
+                        <span class="tag-label flex-1 text-left truncate outline-none" title="${tag}">${tag}</span>
+                        <span class="text-xs text-slate-400 group-hover:hidden">${count}</span>
+                        <button class="text-slate-300 hover:text-rose-500 transition-colors shrink-0 hidden group-hover:flex items-center" title="刪除標籤">
+                            <i class="fa-solid fa-xmark text-xs"></i>
+                        </button>
+                    </div>`;
+
+                const tagItem = li.querySelector('.tag-item');
+                const tagLabel = li.querySelector('.tag-label');
+                const deleteBtn = li.querySelector('button');
+
+                // 單擊篩選；編輯模式下雙擊改名
+                let clickCount = 0;
+                let clickTimer = null;
+                tagItem.addEventListener('click', (e) => {
+                    if (e.target.closest('button')) return;
+                    if (tagLabel.contentEditable === 'true') return;
+                    if (dragSrcTag !== null) return;
+                    clickCount++;
+                    if (clickCount === 1) {
+                        clickTimer = setTimeout(() => {
+                            clickCount = 0;
+                            activeTag = tag;
+                            renderSidebar();
+                            renderCards();
+                        }, 250);
+                    } else {
+                        clearTimeout(clickTimer);
+                        clickCount = 0;
+                        if (editMode) startEditTagInline(tagLabel, tag);
+                    }
+                });
+
+                deleteBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    openDeleteTagModal(tag);
+                });
+
+                // ── 標籤拖曳（不限模式） ──
+                li.addEventListener('dragstart', (e) => {
+                    dragSrcTag = tag;
+                    e.dataTransfer.effectAllowed = 'move';
+                    setTimeout(() => li.classList.add('dragging'), 0);
+                });
+                li.addEventListener('dragend', () => {
+                    li.classList.remove('dragging');
+                    clearTagDragStyles();
+                    setTimeout(() => { dragSrcTag = null; }, 50);
+                });
+                li.addEventListener('dragover', (e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (li.dataset.tag === dragSrcTag) return;
+                    clearTagDragStyles();
+                    const rect = li.getBoundingClientRect();
+                    li.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drag-insert-top' : 'drag-insert-bottom');
+                });
+                li.addEventListener('dragleave', () => {
+                    li.classList.remove('drag-insert-top', 'drag-insert-bottom');
+                });
+                li.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    if (!dragSrcTag || dragSrcTag === tag) return;
+                    const rect = li.getBoundingClientRect();
+                    const insertBefore = e.clientY < rect.top + rect.height / 2;
+                    const srcIdx = tags.indexOf(dragSrcTag);
+                    tags.splice(srcIdx, 1);
+                    const destIdx = tags.indexOf(tag);
+                    tags.splice(insertBefore ? destIdx : destIdx + 1, 0, dragSrcTag);
+                    save();
+                    renderSidebar();
+                });
+
+                tagList.appendChild(li);
+            });
+        }
+
+        // ── Inline 編輯標籤名稱 ──────────────────────────────────
+        function startEditTagInline(labelEl, oldTag) {
+            labelEl.contentEditable = 'true';
+            labelEl.classList.add('bg-white', 'border', 'border-indigo-300', 'rounded', 'px-1', '-mx-1');
+            labelEl.focus();
+
+            const range = document.createRange();
+            range.selectNodeContents(labelEl);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
+
+            let finished = false;
+            const finish = () => {
+                if (finished) return;
+                finished = true;
+                labelEl.contentEditable = 'false';
+                labelEl.classList.remove('bg-white', 'border', 'border-indigo-300', 'rounded', 'px-1', '-mx-1');
+                const newTag = labelEl.textContent.trim();
+                if (newTag && newTag !== oldTag) {
+                    renameTag(oldTag, newTag);
+                } else {
+                    labelEl.textContent = oldTag;
+                    renderSidebar();
+                }
+            };
+
+            labelEl.addEventListener('blur', finish, { once: true });
+            labelEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); finish(); }
+                if (e.key === 'Escape') { labelEl.textContent = oldTag; finish(); }
+            });
+        }
+
+        // ── 重新命名標籤 ─────────────────────────────────────────
+        function renameTag(oldTag, newTag) {
+            tags = tags.map(t => t === oldTag ? newTag : t);
+            clipboardData = clipboardData.map(c => c.tag === oldTag ? { ...c, tag: newTag } : c);
+            if (activeTag === oldTag) activeTag = newTag;
+            save();
+            renderSidebar();
+            renderCards();
+        }
+
+        // ── 新增標籤 Modal ───────────────────────────────────────
+        const addTagModal = document.getElementById('add-tag-modal');
+        const newTagInput = document.getElementById('new-tag-input');
+
+        document.getElementById('add-tag-btn').onclick = () => {
+            newTagInput.value = '';
+            addTagModal.classList.remove('hidden');
+            setTimeout(() => newTagInput.focus(), 50);
+        };
+
+        document.getElementById('add-tag-modal-cancel').onclick = () => addTagModal.classList.add('hidden');
+
+        function confirmAddTag() {
+            const name = newTagInput.value.trim();
+            if (!name) return;
+            if (tags.includes(name)) { showToast('該標籤已存在'); return; }
+            tags.push(name);
+            save();
+            addTagModal.classList.add('hidden');
+            renderSidebar();
+        }
+
+        document.getElementById('add-tag-modal-confirm').onclick = confirmAddTag;
+        newTagInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmAddTag(); });
+        addTagModal.addEventListener('click', (e) => { if (e.target === addTagModal) addTagModal.classList.add('hidden'); });
+
+        // ── 刪除標籤 Modal ───────────────────────────────────────
+        const deleteTagModal = document.getElementById('delete-tag-modal');
+        const deleteTagName = document.getElementById('delete-tag-name');
+        const deleteCardsCheckbox = document.getElementById('delete-cards-checkbox');
+
+        function openDeleteTagModal(tag) {
+            pendingDeleteTag = tag;
+            deleteTagName.textContent = tag;
+            deleteCardsCheckbox.checked = false;
+            deleteTagModal.classList.remove('hidden');
+        }
+
+        document.getElementById('delete-tag-cancel').onclick = () => { deleteTagModal.classList.add('hidden'); pendingDeleteTag = null; };
+        document.getElementById('delete-tag-confirm').onclick = () => {
+            if (!pendingDeleteTag) return;
+            if (deleteCardsCheckbox.checked) {
+                clipboardData = clipboardData.filter(c => c.tag !== pendingDeleteTag);
+            } else {
+                clipboardData = clipboardData.map(c => c.tag === pendingDeleteTag ? { ...c, tag: null } : c);
+            }
+            tags = tags.filter(t => t !== pendingDeleteTag);
+            if (activeTag === pendingDeleteTag) activeTag = null;
+            pendingDeleteTag = null;
+            deleteTagModal.classList.add('hidden');
+            save(); renderSidebar(); renderCards();
+        };
+        deleteTagModal.addEventListener('click', (e) => { if (e.target === deleteTagModal) { deleteTagModal.classList.add('hidden'); pendingDeleteTag = null; } });
+
+        // ── 刪除卡片 Modal ───────────────────────────────────────
+        const deleteCardModal = document.getElementById('delete-card-modal');
+        const deleteCardPreview = document.getElementById('delete-card-preview');
+
+        function openDeleteCardModal(id, content) {
+            pendingDeleteCardId = id;
+            deleteCardPreview.textContent = content;
+            deleteCardModal.classList.remove('hidden');
+        }
+
+        document.getElementById('delete-card-cancel').onclick = () => { deleteCardModal.classList.add('hidden'); pendingDeleteCardId = null; };
+        document.getElementById('delete-card-confirm').onclick = () => {
+            if (!pendingDeleteCardId) return;
+            clipboardData = clipboardData.filter(c => c.id !== pendingDeleteCardId);
+            pendingDeleteCardId = null;
+            deleteCardModal.classList.add('hidden');
+            save(); renderSidebar(); renderCards();
+        };
+        deleteCardModal.addEventListener('click', (e) => { if (e.target === deleteCardModal) { deleteCardModal.classList.add('hidden'); pendingDeleteCardId = null; } });
+
+        // ── 渲染卡片 ─────────────────────────────────────────────
+        function clearCardDragStyles() {
+            cardsContainer.querySelectorAll('[data-card-id]').forEach(el => {
+                el.classList.remove('drag-insert-left', 'drag-insert-right');
+            });
+        }
+
+        function renderCards() {
+            const filtered = activeTag === null
+                ? clipboardData
+                : clipboardData.filter(c => c.tag === activeTag);
+
+            currentTagLabel.textContent = activeTag === null ? '全部' : activeTag;
+            cardCount.textContent = filtered.length;
+            cardsContainer.innerHTML = '';
+
+            if (filtered.length === 0) {
+                cardsContainer.innerHTML = `
+                    <div class="col-span-full text-center py-16 text-slate-400">
+                        <i class="fa-regular fa-folder-open text-4xl mb-2 block"></i>
+                        ${activeTag ? `「${activeTag}」分類目前沒有卡片` : '目前沒有卡片，快去新增一個吧！'}
+                    </div>`;
+                return;
+            }
+
+            filtered.forEach(item => {
+                const card = document.createElement('div');
+                card.dataset.cardId = item.id;
+                card.draggable = true;
+                card.className = `group relative bg-white border rounded-xl shadow-sm p-4 flex flex-col justify-between items-center text-center min-h-[100px] transition-all duration-200 ${
+                    editMode
+                        ? 'edit-mode-card border-indigo-200 cursor-pointer'
+                        : 'border-slate-100 hover:border-indigo-200 hover:shadow-md cursor-pointer transform hover:-translate-y-0.5'
+                }`;
+
+                card.addEventListener('click', (e) => {
+                    if (e.target.closest('.delete-btn')) return;
+                    if (cardDragMoved) return;
+                    if (editMode) {
+                        openEditCardModal(item);
+                    } else {
+                        copyToClipboard(item.content);
+                    }
+                });
+
+                card.innerHTML = `
+                    <span class="drag-card-handle absolute top-2 left-2 text-slate-300 hover:text-slate-500 p-1 rounded-md transition-colors opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing" title="拖曳排序">
+                        <i class="fa-solid fa-grip-vertical text-xs"></i>
+                    </span>
+                    <button class="delete-btn absolute top-2 right-2 text-slate-300 hover:text-rose-500 p-1 rounded-md transition-colors ${editMode ? 'opacity-100' : 'opacity-0'} group-hover:opacity-100" title="刪除">
+                        <i class="fa-solid fa-trash-can text-xs"></i>
+                    </button>
+                    <div class="text-slate-800 font-medium text-lg my-auto break-all px-6 w-full select-all">${item.content}</div>
+                    ${item.tag ? `<span class="mt-2 text-[10px] px-2 py-0.5 bg-indigo-50 text-indigo-600 rounded-full font-medium max-w-full truncate">${item.tag}</span>` : '<span class="mt-2 h-4"></span>'}
+                `;
+
+                const deleteBtn = card.querySelector('.delete-btn');
+                if (!editMode) deleteBtn.style.display = 'none';
+                deleteBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    openDeleteCardModal(item.id, item.content);
+                });
+
+                // ── 卡片拖曳（不限模式） ──
+                card.addEventListener('dragstart', (e) => {
+                    dragSrcCardId = item.id;
+                    cardDragMoved = false;
+                    e.dataTransfer.effectAllowed = 'move';
+                    setTimeout(() => card.classList.add('dragging'), 0);
+                });
+                card.addEventListener('drag', () => { cardDragMoved = true; });
+                card.addEventListener('dragend', () => {
+                    card.classList.remove('dragging');
+                    clearCardDragStyles();
+                    setTimeout(() => { dragSrcCardId = null; cardDragMoved = false; }, 50);
+                });
+                card.addEventListener('dragover', (e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (Number(card.dataset.cardId) === dragSrcCardId) return;
+                    clearCardDragStyles();
+                    const rect = card.getBoundingClientRect();
+                    card.classList.add(e.clientX < rect.left + rect.width / 2 ? 'drag-insert-left' : 'drag-insert-right');
+                });
+                card.addEventListener('dragleave', () => {
+                    card.classList.remove('drag-insert-left', 'drag-insert-right');
+                });
+                card.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    if (!dragSrcCardId || dragSrcCardId === item.id) return;
+                    const rect = card.getBoundingClientRect();
+                    const insertBefore = e.clientX < rect.left + rect.width / 2;
+                    const srcIdx = clipboardData.findIndex(c => c.id === dragSrcCardId);
+                    const srcItem = clipboardData[srcIdx];
+                    clipboardData.splice(srcIdx, 1);
+                    const destIdx = clipboardData.findIndex(c => c.id === item.id);
+                    clipboardData.splice(insertBefore ? destIdx : destIdx + 1, 0, srcItem);
+                    save();
+                    renderCards();
+                });
+
+                cardsContainer.appendChild(card);
+            });
+        }
+
+        // ── 編輯卡片 Modal ───────────────────────────────────────
+        const editCardModal = document.getElementById('edit-card-modal');
+        const editCardContent = document.getElementById('edit-card-content');
+
+        function openEditCardModal(item) {
+            editingCardId = item.id;
+            editCardContent.value = item.content;
+            editTagCombo.setValue(item.tag || '');
+            editCardModal.classList.remove('hidden');
+            setTimeout(() => editCardContent.focus(), 50);
+        }
+
+        document.getElementById('edit-card-cancel').onclick = () => { editCardModal.classList.add('hidden'); editingCardId = null; };
+        document.getElementById('edit-card-save').onclick = () => {
+            const content = editCardContent.value.trim();
+            const tag = editTagCombo.getValue();
+            if (!content) return;
+            clipboardData = clipboardData.map(c =>
+                c.id === editingCardId ? { ...c, content, tag: tag || null } : c
+            );
+            if (tag && !tags.includes(tag)) tags.push(tag);
+            save();
+            editCardModal.classList.add('hidden');
+            editingCardId = null;
+            renderSidebar(); renderCards();
+        };
+        editCardModal.addEventListener('click', (e) => { if (e.target === editCardModal) { editCardModal.classList.add('hidden'); editingCardId = null; } });
+
+        // Enter 鍵儲存（focus 在 content 欄位時）
+        editCardContent.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') document.getElementById('edit-card-save').click();
+        });
+
+        // ── 編輯模式 Toggle ──────────────────────────────────────
+        editModeToggle.addEventListener('change', () => {
+            editMode = editModeToggle.checked;
+            toggleTrack.classList.toggle('bg-indigo-500', editMode);
+            toggleTrack.classList.toggle('bg-slate-200', !editMode);
+            toggleThumb.style.transform = editMode ? 'translateX(20px)' : 'translateX(0)';
+            editModeBanner.classList.toggle('hidden', !editMode);
+            editModeBanner.classList.toggle('flex', editMode);
+            renderCards();
+        });
+
+        // ── 新增卡片 ─────────────────────────────────────────────
+        const clipForm = document.getElementById('clip-form');
+        const clipContent = document.getElementById('clip-content');
+
+        clipForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const content = clipContent.value.trim();
+            const tag = addTagCombo.getValue();
+            if (!content) return;
+            if (tag && !tags.includes(tag)) tags.push(tag);
+            clipboardData.unshift({ id: Date.now(), content, tag: tag || null });
+            save();
+            clipContent.value = '';
+            addTagCombo.setValue('');
+            clipContent.focus();
+            renderSidebar(); renderCards();
+        });
+
+        // ── 複製與 Toast ─────────────────────────────────────────
+        function copyToClipboard(text) {
+            navigator.clipboard.writeText(text).then(() => showToast(`已複製: ${text}`)).catch(() => {});
+        }
+
+        let toastTimeout;
+        function showToast(message) {
+            toast.querySelector('span').textContent = message;
+            toast.classList.remove('opacity-0', 'pointer-events-none');
+            clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => toast.classList.add('opacity-0', 'pointer-events-none'), 2000);
+        }
+
+        // ── 匯出 ─────────────────────────────────────────────────
+        document.getElementById('export-btn').onclick = () => {
+            const today = new Date().toISOString().slice(0, 10);
+            const json = JSON.stringify(clipboardData, null, 2);
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `clipboard_${today}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('已匯出備份檔案');
+        };
+
+        // ── 匯入 ─────────────────────────────────────────────────
+        const importModal = document.getElementById('import-modal');
+        const importFileInput = document.getElementById('import-file-input');
+        let pendingImportData = null;
+
+        document.getElementById('import-btn').onclick = () => importFileInput.click();
+
+        importFileInput.addEventListener('change', () => {
+            const file = importFileInput.files[0];
+            if (!file) return;
+            importFileInput.value = '';
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    if (!Array.isArray(parsed)) throw new Error();
+                    pendingImportData = parsed.filter(item =>
+                        item && typeof item.content === 'string'
+                    );
+                    const tagSet = new Set(pendingImportData.map(c => c.tag).filter(Boolean));
+                    document.getElementById('import-card-count').textContent = `${pendingImportData.length} 張`;
+                    document.getElementById('import-tag-count').textContent = `${tagSet.size} 個`;
+                    document.querySelector('input[name="import-mode"][value="merge"]').checked = true;
+                    importModal.classList.remove('hidden');
+                } catch {
+                    showToast('檔案格式錯誤，請選擇正確的備份檔');
+                }
+            };
+            reader.readAsText(file);
+        });
+
+        document.getElementById('import-cancel').onclick = () => {
+            importModal.classList.add('hidden');
+            pendingImportData = null;
+        };
+
+        document.getElementById('import-confirm').onclick = () => {
+            if (!pendingImportData) return;
+            const mode = document.querySelector('input[name="import-mode"]:checked').value;
+            if (mode === 'overwrite') {
+                clipboardData = pendingImportData;
+                tags = [...new Set(pendingImportData.map(c => c.tag).filter(Boolean))];
+            } else {
+                const existingIds = new Set(clipboardData.map(c => c.id));
+                const newItems = pendingImportData.filter(c => !existingIds.has(c.id));
+                clipboardData = [...clipboardData, ...newItems];
+                const newTags = pendingImportData.map(c => c.tag).filter(Boolean);
+                tags = [...new Set([...tags, ...newTags])];
+            }
+            pendingImportData = null;
+            importModal.classList.add('hidden');
+            save(); renderSidebar(); renderCards();
+            showToast(`匯入成功！`);
+        };
+
+        importModal.addEventListener('click', (e) => {
+            if (e.target === importModal) { importModal.classList.add('hidden'); pendingImportData = null; }
+        });
+
+        // ── 初始化 ───────────────────────────────────────────────
+        getAllTags();
+        renderSidebar();
+        renderCards();
+    </script>
+</body>
+</html>
